@@ -1,0 +1,68 @@
+name: GitHub 每周热门项目
+
+on:
+  schedule:
+    # 每周日 01:00 UTC = 09:00 Asia/Shanghai（Actions 定时任务可能排队延迟，不保证准时）
+    - cron: "0 1 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: github-trending-weekly
+  cancel-in-progress: false
+
+jobs:
+  weekly-report:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Generate Markdown report
+        id: report
+        env:
+          PYTHONIOENCODING: utf-8
+        run: |
+          set -euo pipefail
+          python3 scripts/trending_report.py --period weekly --output weekly-report.md
+          # %G 是 ISO 周所属年份，%V 是 ISO 周数，跨年时与脚本的 isocalendar 一致
+          echo "week=$(TZ=Asia/Shanghai date +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Ensure weekly-report label exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          gh label create "weekly-report" \
+            --color "8250df" \
+            --description "GitHub 每周热门项目自动简报" \
+            --force
+
+      - name: Publish report as a GitHub Issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REPORT_WEEK: ${{ steps.report.outputs.week }}
+          REPO_OWNER: ${{ github.repository_owner }}
+        run: |
+          set -euo pipefail
+          title="GitHub 每周热门 · ${REPORT_WEEK}"
+          existing="$(gh issue list --state all --limit 100 --json number,title \
+            | jq -r --arg title "$title" 'first(.[] | select(.title == $title) | .number) // empty')"
+
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --body-file weekly-report.md
+            echo "Updated existing issue #$existing: $title"
+          else
+            issue_url="$(gh issue create \
+              --title "$title" \
+              --body-file weekly-report.md \
+              --label "weekly-report" \
+              --assignee "$REPO_OWNER")"
+            echo "Created issue: $issue_url"
+          fi
